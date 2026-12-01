@@ -31,7 +31,7 @@ python tools/plan-pipeline/emit.py --draft C:/Repos/outdoor/corpus/derived/labag
 python tools/plan-pipeline/emit.py --check --draft C:/Repos/outdoor/corpus/derived/labagoumen.draft.json
 
 # ⑤ 校验：契约 + 合规；--strict 时警告也算失败
-python tools/plan-pipeline/validate.py --corpus-root C:/Repos/outdoor/corpus
+python tools/plan-pipeline/validate.py --corpus-root C:/Repos/outdoor/corpus --strict
 ```
 
 落盘后由现有链接消费：`node tools/dump-data.js` → `backend/app/seed.py` → API → 页面备用计划区。
@@ -51,6 +51,7 @@ python tools/plan-pipeline/validate.py --corpus-root C:/Repos/outdoor/corpus
 - `corpus/raw/**` **只读**——工具一个字节都不许改；
 - `corpus/derived/*.draft.json`、`*.bundle.json` 是工作文件，可写（emit 成功会回填 status）；
 - 语料引用（source+id）只存在于 draft，**不得进入 data/data-e.js**；方案文字必须原创重写（validate.py 做 n-gram 重合与平台名/URL/作者名检查）。
+- 发布的 `plan` 顶层和嵌套对象只允许公共方案契约字段；`sources` / `original_text` 等额外字段会被 emit 写入前拒绝，种子文件与 draft 状态保持原样。emit 同时拒绝平台名和 URL；作者名/原文重合仍须在落盘后通过 `validate.py --strict` 结合本地语料复核。
 
 ## 文件
 

@@ -6,6 +6,7 @@
   校验：  python emit.py --check --draft <file> [--draft ...]
 
 行为：
+  - 写入/比对前拒绝契约外字段、错误结构、平台名和 URL；不合格时不改文件与状态。
   - 落盘模式：draft.status 须为 reviewed/emitted；plan.id 已存在于 data-e.js 时幂等跳过；
     追加成功后把 draft.status 置为 emitted。
   - --check：不写文件，校验 draft.plan 与 data-e.js 中同 id 条目经同一序列化器输出等价，
@@ -17,6 +18,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+import validate
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -90,6 +93,16 @@ def main():
             failed = True
             continue
         pid = plan['id']
+
+        # 先拒绝误混入的草稿字段；校验失败时不得追加文件或改变草稿状态。
+        validate.errors.clear()
+        validate.check_contract(plan)
+        validate.check_public_text(plan)
+        if validate.errors:
+            for message in validate.errors:
+                print(f'FAIL {path.name}: {message}')
+            failed = True
+            continue
 
         if args.check:
             cur = existing.get(pid)

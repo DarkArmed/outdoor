@@ -87,11 +87,70 @@ def test_contract_rejects_invalid_field_types(mutation):
     assert validate.errors, '错误结构必须被数据契约校验拒绝'
 
 
+@pytest.mark.parametrize('field', ['sources', 'original_text', 'facts'])
+@pytest.mark.parametrize('location', ['plan', 'drive', 'badge', 'gear', 'step', 'hike', 'waypoint'])
+def test_contract_rejects_draft_fields_at_every_object_level(field, location):
+    plan = make_valid_plan()
+    plan['hike'] = {'title': '步道', 'length': '1km', 'waypoints': [{'name': '起点', 'at': 0}]}
+    target = {
+        'plan': plan, 'drive': plan['drive'], 'badge': plan['badge'],
+        'gear': plan['gear'], 'step': plan['itinerary'][0],
+        'hike': plan['hike'], 'waypoint': plan['hike']['waypoints'][0],
+    }[location]
+    target[field] = ['只属于本地草稿的内容']
+
+    validate.check_contract(plan)
+
+    assert any(f'.{field} 不是允许发布' in error for error in validate.errors)
+
+
+@pytest.mark.parametrize('field', ['emoji', 'sources', 'original_text'])
+def test_compliance_scans_strings_outside_previous_display_field_list(field):
+    plan = make_valid_plan()
+    plan[field] = 'https://www.xiaohongshu.com/example'
+
+    validate.check_compliance(plan, Path('.'), {})
+
+    assert any('出现 URL' in error for error in validate.errors)
+    assert any('出现平台名' in error for error in validate.errors)
+
+
+def test_compliance_scans_original_text_and_author_in_extra_fields(tmp_path):
+    source = tmp_path / 'raw' / 'test' / '1'
+    source.mkdir(parents=True)
+    source.joinpath('text.md').write_text('这是一段仅供测试的独特原文句子', encoding='utf-8')
+    source.joinpath('meta.json').write_text(json.dumps({'author': {'name': '测试原作者'}}), encoding='utf-8')
+    plan = make_valid_plan()
+    plan['original_text'] = '这是一段仅供测试的独特原文句子'
+    plan['author'] = '测试原作者'
+    draft = {'sources': [{'source': 'test', 'id': '1'}]}
+
+    validate.check_compliance(plan, tmp_path, {'test': draft})
+
+    assert any('字重合' in error for error in validate.errors)
+    assert any('出现作者名' in error for error in validate.errors)
+
+
 def test_current_draft_plans_pass_contract(corpus_and_drafts):
     _, drafts = corpus_and_drafts
 
     for draft in drafts.values():
         validate.check_contract(draft['plan'])
+
+    assert validate.errors == []
+
+
+def test_contract_accepts_optional_fields_and_multiday_itinerary():
+    plan = make_valid_plan()
+    plan.update(mom=True, dayNames=['第一天', '第二天'])
+    plan['drive'].update(geoCity='承德')
+    plan['itinerary'] = [[{'time': '10:00', 'text': '到达'}], [{'time': '10:00', 'text': '返程'}]]
+    plan['hike'] = {
+        'title': '步道', 'length': '1km',
+        'waypoints': [{'name': '入口', 'query': '景区入口', 'at': 0, 'icon': '🥾', 'act': '热身'}],
+    }
+
+    validate.check_contract(plan)
 
     assert validate.errors == []
 

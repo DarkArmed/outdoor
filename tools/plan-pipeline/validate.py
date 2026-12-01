@@ -28,6 +28,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 SCENES = {'water', 'hike', 'camp', 'campnight', 'cycle', 'grassland', 'lake', 'redleaf', 'climb', 'museum', 'snow', 'hero'}
 PLATFORMS = ['小红书', '微博', '携程', '马蜂窝', '北京旅游网', 'visitbeijing', 'xiaohongshu', 'weibo', 'ctrip']
 REQUIRED = ['id', 'title', 'date', 'type', 'theme', 'emoji', 'location', 'drive', 'goal', 'itinerary', 'gear', 'safety', 'review']
+PLAN_FIELDS = set(REQUIRED) | {'archived', 'mom', 'badge', 'tasks', 'tips', 'dayNames', 'hike'}
 NGRAM = 8
 
 errors = []
@@ -43,7 +44,7 @@ def warn(plan_id, msg):
 
 
 def plan_strings(plan):
-    """方案中全部面向用户展示的字符串；walk 只收集字符串，数字 km 不会混入。"""
+    """扫描整个发布对象，包含额外字段；数字 km 不会混入。"""
     out = []
 
     def walk(v):
@@ -56,8 +57,7 @@ def plan_strings(plan):
             for x in v:
                 walk(x)
 
-    for k in ('title', 'date', 'type', 'location', 'drive', 'goal', 'tips', 'itinerary', 'dayNames', 'gear', 'safety', 'hike', 'review', 'badge', 'tasks'):
-        walk(plan.get(k))
+    walk(plan)
     return [s for s in out if s]
 
 
@@ -82,8 +82,14 @@ def check_string_list(pid, field, value, *, count=None, allow_empty=True):
             err(pid, f'{field}[{i}] 须为非空字符串')
 
 
+def check_fields(pid, field, value, allowed):
+    for key in sorted(value.keys() - allowed):
+        err(pid, f'{field}.{key} 不是允许发布的方案字段（来源与原文只能保留在草稿外层）')
+
+
 def check_contract(plan):
     pid = plan.get('id', '?')
+    check_fields(pid, 'plan', plan, PLAN_FIELDS)
     for f in REQUIRED:
         if f not in plan or plan[f] in (None, '', []):
             err(pid, f'缺必填字段或为空: {f}')
@@ -107,6 +113,7 @@ def check_contract(plan):
     if not isinstance(drive, dict):
         err(pid, 'drive 须为对象')
     else:
+        check_fields(pid, 'drive', drive, {'from', 'to', 'time', 'km', 'landmarks', 'geoCity'})
         for f in ('from', 'to', 'time'):
             if not nonempty_string(drive.get(f)):
                 err(pid, f'drive.{f} 须为非空字符串')
@@ -130,6 +137,7 @@ def check_contract(plan):
     if not isinstance(badge, dict):
         err(pid, 'badge 须为对象')
     else:
+        check_fields(pid, 'badge', badge, {'icon', 'name'})
         for f in ('icon', 'name'):
             if not nonempty_string(badge.get(f)):
                 err(pid, f'badge.{f} 须为非空字符串')
@@ -155,6 +163,7 @@ def check_contract(plan):
         if not isinstance(step, dict):
             err(pid, f'itinerary[{i}] 须为对象')
             continue
+        check_fields(pid, f'itinerary[{i}]', step, {'time', 'text'})
         for f in ('time', 'text'):
             if not nonempty_string(step.get(f)):
                 err(pid, f'itinerary[{i}].{f} 须为非空字符串')
@@ -163,17 +172,16 @@ def check_contract(plan):
     if not isinstance(gear, dict):
         err(pid, 'gear 须为对象')
     else:
+        check_fields(pid, 'gear', gear, {'base', 'special'})
         for f in ('base', 'special'):
             check_string_list(pid, f'gear.{f}', gear.get(f), allow_empty=False)
-        for f, value in gear.items():
-            if f not in ('base', 'special'):
-                check_string_list(pid, f'gear.{f}', value)
 
     hike = plan.get('hike')
     if hike is not None:
         if not isinstance(hike, dict):
             err(pid, 'hike 须为对象或 null')
         else:
+            check_fields(pid, 'hike', hike, {'title', 'length', 'waypoints'})
             for f in ('title', 'length'):
                 if not nonempty_string(hike.get(f)):
                     err(pid, f'hike.{f} 须为非空字符串')
@@ -185,6 +193,7 @@ def check_contract(plan):
                     if not isinstance(wp, dict):
                         err(pid, f'hike.waypoints[{j}] 须为对象')
                         continue
+                    check_fields(pid, f'hike.waypoints[{j}]', wp, {'name', 'query', 'at', 'icon', 'act'})
                     if not nonempty_string(wp.get('name')):
                         err(pid, f'hike.waypoints[{j}].name 须为非空字符串')
                     if 'query' in wp and not nonempty_string(wp['query']):
@@ -202,18 +211,24 @@ def check_contract(plan):
                             err(pid, f'hike.waypoints[{j}].{f} 须为非空字符串')
 
 
+def check_public_text(plan):
+    """不依赖语料的发布检查，供 emit 在写入前调用。"""
+    pid = plan.get('id', '?')
+    joined = '\n'.join(plan_strings(plan))
+    for name in PLATFORMS:
+        if name.lower() in joined.lower():
+            err(pid, f'出现平台名: {name}')
+    if re.search(r'https?://|www\.', joined):
+        err(pid, '出现 URL')
+
+
 def check_compliance(plan, corpus_root, drafts):
     pid = plan['id']
     slug = pid.replace('derived-', '')
     draft = drafts.get(slug)
     strings = [norm(s) for s in plan_strings(plan)]
     joined = '\n'.join(plan_strings(plan))
-
-    for name in PLATFORMS:
-        if name.lower() in joined.lower():
-            err(pid, f'出现平台名: {name}')
-    if re.search(r'https?://|www\.', joined):
-        err(pid, '出现 URL')
+    check_public_text(plan)
     if not draft:
         warn(pid, '无对应 draft JSON，跳过溯源/原创性检查')
         return
