@@ -15,7 +15,7 @@ def site(tmp_path):
     return TestClient(app)
 
 
-@pytest.mark.parametrize("path", ["/", "/login", "/register", "/profile", "/my-trips", "/plan/example?trip=1"])
+@pytest.mark.parametrize("path", ["/", "/login", "/register", "/profile", "/my-trips", "/plan/example?trip=1", "/admin"])
 def test_deep_links(site, path):
     response = site.get(path)
     assert response.status_code == 200

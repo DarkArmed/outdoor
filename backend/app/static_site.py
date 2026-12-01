@@ -17,5 +17,5 @@ def attach_static_site(app: FastAPI, directory: str) -> None:
     def index():
         return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})
 
-    for path in ("/", "/login", "/register", "/profile", "/my-trips", "/plan/{plan_id}"):
+    for path in ("/", "/login", "/register", "/profile", "/my-trips", "/plan/{plan_id}", "/admin"):
         app.add_api_route(path, index, methods=["GET", "HEAD"], include_in_schema=False)
