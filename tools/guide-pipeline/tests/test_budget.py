@@ -4,6 +4,7 @@ import json
 from datetime import date, timedelta
 
 import pytest
+import budget as budget_module
 
 from budget import (
     BudgetExceeded,
@@ -42,6 +43,23 @@ def test_session_budget_stop_at_limit():
 def test_session_budget_ignores_previous_days():
     budget = SessionBudget(limit=1, prior_events=[_row("search", time=YESTERDAY)])
     budget.check("xhs")  # 昨日消耗不占今日预算
+
+
+def test_session_budget_does_not_reset_at_midnight(monkeypatch):
+    monkeypatch.setattr(budget_module, "today", lambda: "2026-10-17")
+    prior = [_row("search", time="2026-10-17T23:50:00+08:00") for _ in range(20)]
+    live = []
+    budget = SessionBudget(limit=25, prior_events=prior, live_events=live)
+    for _ in range(2):
+        budget.check("xhs")
+        live.append(_row("search", time="2026-10-17T23:59:59+08:00"))
+    monkeypatch.setattr(budget_module, "today", lambda: "2026-10-18")
+    for _ in range(3):
+        budget.check("xhs")
+        live.append(_row("detail_attempt", time="2026-10-18T00:00:01+08:00"))
+    assert budget.used("xhs") == 25
+    with pytest.raises(BudgetExceeded):
+        budget.check("xhs")
 
 
 def test_empty_search_streak_triggers_blocked():

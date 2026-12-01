@@ -4,6 +4,9 @@
 """
 
 import itertools
+import json
+import sys
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from app.models import PipelineEvent, PipelineJob, PipelineRun
 from app.pipeline.scheduler import InlineExecutor, Scheduler
 from app.pipeline.stages.collect import CollectStage, budget_used_24h, blocked_within_24h, keyword_attempts
+from app.pipeline.stages.base import StageContext
 
 # 与 conftest 同一个 sqlite 文件（autouse fixture 负责建/删表）
 engine = create_engine("sqlite:///./test.db", connect_args={"check_same_thread": False})
@@ -54,9 +58,8 @@ def add_event(db, source, event, ts, **payload):
     db.commit()
 
 
-def fake_engine(monkeypatch, script, calls, engine_used=0):
-    """script: [(event, data)] 依次经 emit 回放；emit 抛 _EarlyStop 时中断（与真实引擎一致）。
-    engine_used: 引擎当日已计数（桩掉 _engine_today_used，避免测试读真实语料库）。"""
+def fake_engine(monkeypatch, script, calls):
+    """script: [(event, data)] 依次经 emit 回放；emit 抛 _EarlyStop 时中断（与真实引擎一致）。"""
 
     def _run(self, ctx, source, keywords, session_budget, emit):
         calls.append({"source": source, "keywords": list(keywords), "session_budget": session_budget})
@@ -64,13 +67,12 @@ def fake_engine(monkeypatch, script, calls, engine_used=0):
             emit(event, source, **data)
 
     monkeypatch.setattr(CollectStage, "_run_engine", _run)
-    monkeypatch.setattr(CollectStage, "_engine_today_used", lambda self, ctx, source: engine_used)
 
 
-def run_job(monkeypatch, script, policy=None, engine_used=0, **job_kw):
+def run_job(monkeypatch, script, policy=None, **job_kw):
     """经调度器完整跑一个 collect 作业，返回 (job, run, engine_calls)。"""
     calls = []
-    fake_engine(monkeypatch, script, calls, engine_used=engine_used)
+    fake_engine(monkeypatch, script, calls)
     with TestSession() as db:
         job = make_job(db, policy=policy, **job_kw)
     Scheduler(session_factory=TestSession, tick_seconds=1, executor=InlineExecutor()).tick(now=NOW)
@@ -212,25 +214,67 @@ def test_db_budget_exhausted_skips_engine(monkeypatch):
 
 
 def test_engine_receives_remaining_budget(monkeypatch):
-    """窗口内已用 20 / 预算 25 → 引擎上限换算（缺陷 2 双层计量）。
-
-    跨日场景（引擎当日计数为 0）：上限即剩余额度 5。"""
+    """窗口内已用 20 / 预算 25 → 只允许本轮新增 5，无需自然日计数换算。"""
     with TestSession() as db:
         for i in range(20):
             add_event(db, "xhs", "search", fresh() - timedelta(hours=1), keyword=f"k{i}")
-    job, run, calls = run_job(monkeypatch, [("job_done", {"fetched_new": 0})], engine_used=0)
+    job, run, calls = run_job(monkeypatch, [("job_done", {"fetched_new": 0})])
     assert calls[0]["session_budget"] == 5
     assert run["outcome"] == "clean"
 
 
-def test_engine_budget_limit_compensates_engine_prior_count(monkeypatch):
-    """同日场景（缺陷 1 回归）：DB 已用 20 + 引擎当日已计 20 + 限额 25
-    → 引擎收到上限 25 = 引擎当日已计 20 + 允许新增 5，剩余额度不被重复扣减。"""
+def test_real_engine_keeps_remaining_budget_across_midnight(monkeypatch, tmp_path):
+    """跑真实引擎与 DB sink，仅替换网络/语料存储；历史不重复扣减，午夜不追加额度。"""
+    # backend-only 环境无需浏览器依赖；worker/集成环境同时安装 guide-pipeline requirements。
+    pytest.importorskip("playwright.sync_api")
+    pytest.importorskip("bs4")
+    stage = CollectStage()
+    mod = stage._load_engine_module()
+    clock = ["2026-10-17"]
+    monkeypatch.setattr(sys.modules["budget"], "today", lambda: clock[0])
+    monkeypatch.setattr(sys.modules["events"], "now_iso", lambda: clock[0] + "T23:59:00+08:00")
+    batch = tmp_path / "collection" / "prior"
+    batch.mkdir(parents=True)
+    prior = {"time": clock[0] + "T23:50:00+08:00", "source": "xhs", "event": "search"}
+    (batch / "events.jsonl").write_text((json.dumps(prior) + "\n") * 20, encoding="utf-8")
+    calls = []
+
+    class Adapter:
+        referer = "https://example.invalid"
+
+        def __init__(self, config):
+            pass
+
+        def search(self, keyword):
+            calls.append(keyword)
+            if len(calls) == 2:
+                clock[0] = "2026-10-18"
+            # 非空结果且已归档：每个关键词只消耗一次搜索，不触网、不下载。
+            return [SimpleNamespace(source="xhs", id="existing")]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(stage, "_load_engine_module", lambda: mod)
+    monkeypatch.setattr(mod, "load_config", lambda: {"destination_groups": []})
+    monkeypatch.setattr(mod, "resolve_corpus_root", lambda config: tmp_path)
+    monkeypatch.setattr(mod, "get_adapter", lambda source: Adapter)
+    monkeypatch.setattr(mod, "MediaDownloader", lambda **kw: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(mod, "Store", lambda root: SimpleNamespace(
+        count_fetched_today=lambda *args: 0, has=lambda *args: True,
+    ))
     with TestSession() as db:
+        job = make_job(db, policy={**POLICY, "keywords": [f"k{i}" for i in range(10)]})
+        job = db.get(PipelineJob, job.id)
         for i in range(20):
-            add_event(db, "xhs", "search", fresh() - timedelta(hours=1), keyword=f"k{i}")
-    _, _, calls = run_job(monkeypatch, [("job_done", {"fetched_new": 0})], engine_used=20)
-    assert calls[0]["session_budget"] == 25
+            add_event(db, "xhs", "search", fresh() - timedelta(hours=1), keyword=f"old{i}")
+        run = PipelineRun(job_id=job.id)
+        db.add(run)
+        db.commit()
+        outcome = stage.run(StageContext(db=db, job=job, run=run))
+        assert outcome.outcome == "budget_stop"
+        assert outcome.requests == 5
+        assert len(calls) == 5
 
 
 # ---------- 详情连续失败提前收工 ----------

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
@@ -75,15 +76,22 @@ def blocked_today(events: Iterable[dict], source: str) -> bool:
 
 
 class SessionBudget:
-    """单源会话预算：prior（当日历史批次事件）+ live（本轮 EventBus.history）合并计量。"""
+    """会话开始时冻结当日历史计数；本轮所有请求持续计量，跨午夜不重获额度。"""
 
     def __init__(self, limit: int = DEFAULT_SESSION_BUDGET, prior_events=(), live_events=None):
         self.limit = int(limit)
-        self._prior = list(prior_events)
+        prefix = today()
+        self._prior_used = Counter(
+            e.get("source") for e in prior_events
+            if e.get("event") in BUDGET_EVENTS and str(e.get("time", "")).startswith(prefix)
+        )
         self._live = live_events if live_events is not None else []
 
     def used(self, source: str) -> int:
-        return session_used([*self._prior, *self._live], source)
+        return self._prior_used[source] + sum(
+            1 for e in self._live
+            if e.get("source") == source and e.get("event") in BUDGET_EVENTS
+        )
 
     def check(self, source: str) -> None:
         if self.used(source) >= self.limit:

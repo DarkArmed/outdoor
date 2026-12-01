@@ -55,9 +55,9 @@ export function usePipelineOverview() {
 }
 export function usePipelineRuns(limit = 20) {
   const { user } = useAuth()
-  return useSWR(user?.is_admin ? ['/admin/pipeline/runs', limit] : null, () => api.fetchPipelineRuns({ limit }))
+  return useSWR(user?.is_admin ? ['/admin/pipeline/runs', limit] : null, () => api.fetchPipelineRuns({ limit }), { refreshInterval: 15000 })
 }
 export function usePipelineEvents(limit: number) {
   const { user } = useAuth()
-  return useSWR(user?.is_admin ? ['/admin/pipeline/events', limit] : null, () => api.fetchPipelineEvents({ limit }))
+  return useSWR(user?.is_admin ? ['/admin/pipeline/events', limit] : null, () => api.fetchPipelineEvents({ limit }), { refreshInterval: 15000 })
 }

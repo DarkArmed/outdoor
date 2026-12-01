@@ -1,6 +1,6 @@
 """流水线 worker 入口：python -m app.pipeline.worker
 
-独立常驻进程（ADR-008）：启动时幂等确保默认作业存在（只在不存在时插入，
+独立常驻进程（ADR-008）：启动时按阶段与单源身份确保默认作业存在（只在不存在时插入，
 不覆盖用户在后台改过的参数），然后进入调度循环。不挂进 main.py lifespan。
 """
 
@@ -45,16 +45,22 @@ DEFAULT_JOBS = [
 ]
 
 # 已被按源独立作业取代的旧合并作业：启动时停用（enabled=False），不删行保留历史与运行记录
-LEGACY_JOB_NAMES = ["collect.others_daily"]
+LEGACY_JOB_SOURCES = ["weibo", "ctrip", "visitbeijing"]
 
 
 def ensure_default_jobs(db: Session, now: datetime | None = None) -> list[PipelineJob]:
-    """幂等 upsert 默认作业：同名作业已存在则跳过（不覆盖用户改过的参数）。"""
+    """按阶段 + 单源身份补齐默认作业；名称仅供显示，改名不重建、不覆盖运行状态。"""
     now = now or datetime.now(timezone.utc)
     created: list[PipelineJob] = []
+    existing = db.query(PipelineJob).all()
     for spec in DEFAULT_JOBS:
-        exists = db.query(PipelineJob).filter(PipelineJob.name == spec["name"]).first()
-        if exists is not None:
+        # PATCH 只能改显示名称/预算/调度参数，type 与 sources 是稳定身份。
+        # 同时兼容升级前已改名、暂停或冷却中的作业，不另建 active 作业绕过它们。
+        if any(
+            job.type == spec["type"]
+            and (job.policy or {}).get("sources") == spec["policy"]["sources"]
+            for job in existing
+        ):
             continue
         job = PipelineJob(
             type=spec["type"],
@@ -64,12 +70,13 @@ def ensure_default_jobs(db: Session, now: datetime | None = None) -> list[Pipeli
         )
         db.add(job)
         created.append(job)
-    for name in LEGACY_JOB_NAMES:
-        legacy = db.query(PipelineJob).filter(PipelineJob.name == name).first()
-        if legacy is not None and legacy.enabled:
+    for legacy in existing:
+        if (legacy.type == "collect"
+                and (legacy.policy or {}).get("sources") == LEGACY_JOB_SOURCES
+                and legacy.enabled):
             # 旧合并作业已拆分为按源独立作业：停用防止重复采集同一批源（行保留不删）
             legacy.enabled = False
-            logger.info("停用旧合并作业: %s（已拆分为按源独立作业）", name)
+            logger.info("停用旧合并作业: %s（已拆分为按源独立作业）", legacy.name)
     db.commit()
     return created
 

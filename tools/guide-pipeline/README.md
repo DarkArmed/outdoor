@@ -15,7 +15,7 @@
 
 调研期验证过的保护机制已从临时批次脚本收编进核心（`budget.py` / `events.py`），每次运行自动生效：
 
-- **会话预算**：当日 `search + detail_attempt` 请求数合计达到 `config.json` 的 `session_budget`（默认 25）即主动收工，事件 `stopped reason=budget_stop`。永不撞墙，次日窗口再跑。
+- **会话预算**：CLI 在会话开始时冻结当日历史 `search + detail_attempt` 数，再持续累计本轮请求；达到 `config.json` 的 `session_budget`（默认 25）即主动收工，跨午夜不重获额度。worker 使用内部 `session_budget_scope=run`，额度由 DB 24h 台账扣除历史后传入，引擎仅累计本轮请求。事件为 `stopped reason=budget_stop`。
 - **3 连空搜索保守暂停**：同一源连续 3 次空搜索结果 → 按 `SourceBlocked` 处理（原因未确认，不对抗），当日不再启动该源。
 - **当日 blocked 拒跑**：启动前扫描 `corpus/collection/*/events.jsonl` 的当日事件，该源已有 `blocked` 记录即拒跑（`stopped reason=source_paused_for_today`）。
 - **原子索引**：`index.jsonl` 一律 tmp + replace 原子写，写一半崩溃不留半截文件。

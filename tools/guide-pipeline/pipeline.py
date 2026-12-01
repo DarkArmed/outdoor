@@ -132,7 +132,10 @@ def main() -> int:
         return 0
 
     session_budget = int(config.get("session_budget", DEFAULT_SESSION_BUDGET))
-    budget = SessionBudget(session_budget, prior_events, live_events=bus.history)
+    # worker 已按 DB 24h 台账扣除历史请求，只把本轮剩余额度传入；不重复扣 JSONL 历史。
+    # CLI 默认仍使用会话开始时的当日历史，两种模式都不会在午夜清零本轮计数。
+    budget_prior = [] if config.get("session_budget_scope") == "run" else prior_events
+    budget = SessionBudget(session_budget, budget_prior, live_events=bus.history)
     streak = EmptySearchStreak()
 
     def on_blocked(exc: SourceBlocked) -> int:
